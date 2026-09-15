@@ -40,3 +40,48 @@ CANNED = {
 URL = re.compile(r"(?:https?|ftp)://[^\s'\";|&]+")
 
 
+class Shell:
+    def __init__(self, user: str):
+        self.user = user
+        self.cwd = "/root" if user == "root" else f"/home/{user}"
+
+    @property
+    def prompt(self) -> str:
+        sign = "#" if self.user == "root" else "$"
+        return f"{self.user}@{HOSTNAME}:{self.cwd.replace('/root', '~')}{sign} "
+
+    def run(self, line: str) -> tuple[str, list[str]]:
+        """returns (output, urls the command tried to download)"""
+        urls = URL.findall(line)
+        out = []
+        # bots chain everything with ; && || - answer each part
+        for part in re.split(r"\s*(?:;|&&|\|\|)\s*", line.strip()):
+            if part:
+                out.append(self._one(part))
+        return "\n".join(o for o in out if o), urls
+
+    def _one(self, cmd: str) -> str:
+        if cmd in CANNED:
+            return CANNED[cmd].format(user=self.user, cwd=self.cwd)
+        try:
+            argv = shlex.split(cmd)
+        except ValueError:
+            return "bash: syntax error: unexpected end of file"
+        name, args = argv[0], argv[1:]
+        if name == "cd":
+            target = args[0] if args else "/root"
+            self.cwd = target if target.startswith("/") else (self.cwd.rstrip("/") + "/" + target)
+            return ""
+        if name == "ls":
+            path = next((a for a in args if not a.startswith("-")), self.cwd)
+            return DIRS.get(path, "")
+        if name == "cat":
+            return "\n".join(FILES.get(a, f"cat: {a}: No such file or directory") for a in args).rstrip("\n")
+        if name in ("echo", "printf"):
+            return " ".join(args)
+        if name in ("wget", "curl"):
+            # look like the network is just slow and broken, so they don't try a different trick
+            return f"{name}: unable to resolve host address" if name == "wget" else "curl: (6) Could not resolve host"
+        if name in ("chmod", "export", "rm", "mkdir", "touch", "history", "unset", "sleep", "nohup", "kill", "pkill"):
+            return ""
+        return f"bash: {name}: command not found"
