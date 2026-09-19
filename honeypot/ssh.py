@@ -53,3 +53,50 @@ class Server(asyncssh.SSHServer):
         return ok
 
 
+async def handle(process: asyncssh.SSHServerProcess):
+    srv: Server = process.get_extra_info("honeypot")
+    sh = Shell(process.get_extra_info("username") or "root")
+
+    def run(line: str):
+        line = line.strip()
+        if not line:
+            return ""
+        srv.commands.append(line)
+        COMMANDS.inc()
+        out, urls = sh.run(line)
+        emit("command", session=srv.sid, src_ip=srv.ip, cwd=sh.cwd, input=line)
+        for u in urls:
+            DOWNLOADS.inc()
+            emit("download", session=srv.sid, src_ip=srv.ip, url=u)
+        return out
+
+    # "ssh host 'uname -a; nproc'" - most bots do this, no interactive shell at all
+    if process.command:
+        out = run(process.command)
+        process.stdout.write(out + ("\n" if out else ""))
+        process.exit(0)
+        return
+
+    process.stdout.write(f"Welcome to Ubuntu 22.04.4 LTS (GNU/Linux 5.15.0-119-generic x86_64)\n\n{sh.prompt}")
+    try:
+        async for line in process.stdin:
+            if line.strip() in ("exit", "logout"):
+                break
+            out = run(line)
+            process.stdout.write((out + "\n" if out else "") + sh.prompt)
+    except (asyncssh.BreakReceived, asyncssh.TerminalSizeChanged, asyncssh.ConnectionLost):
+        pass
+    process.exit(0)
+
+
+async def start(port: int, key_path: str):
+    try:
+        key = asyncssh.read_private_key(key_path)
+    except (FileNotFoundError, OSError):
+        # one key for the life of the container's volume: a host key that changes every
+        # restart is a classic honeypot tell
+        key = asyncssh.generate_private_key("ssh-ed25519")
+        key.write_private_key(key_path)
+    return await asyncssh.create_server(
+        Server, "", port, server_host_keys=[key], process_factory=handle,
+        server_version=BANNER.removeprefix("SSH-2.0-"), login_timeout=30, keepalive_interval=30)
