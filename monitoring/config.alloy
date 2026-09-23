@@ -1,0 +1,30 @@
+// tail the honeypot's event file and push every line to loki.
+// "event" becomes a label so dashboards can ask for {event="login"} without parsing everything.
+local.file_match "events" {
+  path_targets = [{"__path__" = "/data/events.jsonl", "job" = "honeypot"}]
+}
+
+loki.source.file "events" {
+  targets    = local.file_match.events.targets
+  forward_to = [loki.process.events.receiver]
+}
+
+loki.process "events" {
+  stage.json {
+    expressions = { event = "event", ts = "ts" }
+  }
+  stage.timestamp {
+    source = "ts"
+    format = "Unix"
+  }
+  stage.labels {
+    values = { event = "" }
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}
