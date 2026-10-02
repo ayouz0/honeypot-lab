@@ -1,0 +1,17 @@
+#cloud-config
+# runs once on first boot. order matters: move the real sshd off port 22 BEFORE
+# the honeypot takes it, or you lock yourself out of your own box.
+package_update: true
+packages: [git, ca-certificates, curl]
+
+runcmd:
+  - sed -i 's/^#\?Port .*/Port 22222/' /etc/ssh/sshd_config
+  - sed -i 's/^#\?PasswordAuthentication .*/PasswordAuthentication no/' /etc/ssh/sshd_config
+  - systemctl restart ssh
+  # oracle's ubuntu images ship iptables rules that drop everything but 22, open the rest
+  - iptables -I INPUT 6 -p tcp --dport 22222 -j ACCEPT
+  - iptables -I INPUT 6 -p tcp --dport 80 -j ACCEPT
+  - netfilter-persistent save
+  - curl -fsSL https://get.docker.com | sh
+  - git clone ${repo_url} /opt/honeypot-lab
+  - cd /opt/honeypot-lab && GRAFANA_PASSWORD=$(openssl rand -hex 16) docker compose up -d --build
