@@ -1,0 +1,44 @@
+name: ci
+
+on: [push, pull_request]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install -r requirements.txt pytest
+      - run: pytest -q
+
+  stack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose config -q
+      # bring the whole thing up and throw the simulator at it: if events don't reach
+      # loki, the dashboard is lying and this job fails
+      - run: SSH_PUBLIC_PORT=2222 HTTP_PUBLIC_PORT=8081 docker compose up -d --build
+      - run: |
+          docker run --rm --network honeypot-lab_default -v $PWD/tools:/tools:ro \
+            honeypot-lab-honeypot python /tools/simulate.py honeypot 2222 8080 10
+          sleep 15
+          n=$(docker compose exec -T loki wget -qO- 'http://localhost:3100/loki/api/v1/query?query=count_over_time({job="honeypot"}[10m])' | grep -o '"value":\[[^]]*' | head -1)
+          echo "loki: $n"
+          test -n "$n"
+      - if: always()
+        run: docker compose logs honeypot | tail -50
+
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: deploy
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check
+      - run: terraform init -backend=false
+      - run: terraform validate
