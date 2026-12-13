@@ -1,0 +1,6 @@
+.venv/
+__pycache__/
+.pytest_cache/
+deploy/.terraform/
+deploy/*.tfstate*
+deploy/terraform.tfvars
